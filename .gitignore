@@ -1,0 +1,8 @@
+.env
+__pycache__/
+node_modules/
+.venv/
+*.log
+try_*.py
+recordings/*
+!recordings/.gitkeep

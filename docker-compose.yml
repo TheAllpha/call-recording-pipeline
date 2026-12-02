@@ -1,0 +1,108 @@
+x-app: &app
+  build: .
+  image: demo-app
+  environment:
+    DATABASE_URL: postgresql://${POSTGRES_USER:-pipeline}:${POSTGRES_PASSWORD:?copy .env.example to .env first}@db:5432/${POSTGRES_DB:-pipeline}
+    CRM_BASE_URL: http://crm-mock:8080
+    GROQ_API_KEY: ${GROQ_API_KEY:-}
+    GROQ_MODEL: ${GROQ_MODEL:-openai/gpt-oss-120b}
+    KEEP_RAW: "0"
+  volumes:
+    - ./recordings:/app/recordings:ro
+    - ./manifest.json:/app/manifest.json:ro
+
+services:
+  db:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-pipeline}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?copy .env.example to .env first}
+      POSTGRES_DB: ${POSTGRES_DB:-pipeline}
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-pipeline} -d ${POSTGRES_DB:-pipeline}"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  crm-mock:
+    build: ./crm-mock
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8080:8080"
+    environment:
+      CHAOS: "1"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8080/health')"]
+      interval: 3s
+      timeout: 5s
+      retries: 20
+
+  # Bir kez çalışır: tabloları kurar ve manifest'teki kayıtları sıraya koyar
+  init:
+    <<: *app
+    command: sh -c "python -m app.init_db && python -m app.ingest"
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: "no"
+
+  # Kayıtları işleyen işçi. Birden fazla çalıştırmak için: --scale worker=3
+  worker:
+    <<: *app
+    command: python -m app.worker
+    depends_on:
+      init:
+        condition: service_completed_successfully
+      crm-mock:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # Bir kez çalışır: salt-okunur pipeline_api kullanıcısını ve şirket ayrımı kurallarını (RLS) kurar
+  rls:
+    <<: *app
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-pipeline}:${POSTGRES_PASSWORD:?copy .env.example to .env first}@db:5432/${POSTGRES_DB:-pipeline}
+      API_DB_PASSWORD: ${API_DB_PASSWORD:?copy .env.example to .env first}
+    command: python -m app.rls
+    depends_on:
+      init:
+        condition: service_completed_successfully
+    restart: "no"
+
+  # Şirketlerin kendi kayıtlarını okuduğu API (sadece pipeline_api kullanıcısıyla bağlanır)
+  api:
+    <<: *app
+    environment:
+      API_DATABASE_URL: postgresql://pipeline_api:${API_DB_PASSWORD:?copy .env.example to .env first}@db:5432/${POSTGRES_DB:-pipeline}
+      DATABASE_URL: postgresql://pipeline_api:${API_DB_PASSWORD:?copy .env.example to .env first}@db:5432/${POSTGRES_DB:-pipeline}
+      API_KEYS: ${API_KEYS:?copy .env.example to .env first}
+    command: uvicorn app.api:app --host 0.0.0.0 --port 8000
+    ports:
+      - "127.0.0.1:8000:8000"
+    depends_on:
+      rls:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+  # Testleri çalıştırır: docker compose run --rm --build test
+  # "profiles" sayesinde normal "docker compose up" bunu başlatmaz.
+  test:
+    <<: *app
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-pipeline}:${POSTGRES_PASSWORD:?copy .env.example to .env first}@db:5432/${POSTGRES_DB:-pipeline}
+      API_DATABASE_URL: postgresql://pipeline_api:${API_DB_PASSWORD:?copy .env.example to .env first}@db:5432/${POSTGRES_DB:-pipeline}
+      CRM_BASE_URL: http://crm-mock:8080
+    command: python -m pytest -v
+    profiles: ["test"]
+    depends_on:
+      rls:
+        condition: service_completed_successfully
+    restart: "no"
+
+volumes:
+  postgres_data:

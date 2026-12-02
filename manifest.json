@@ -1,0 +1,15 @@
+{
+  "tenants": [
+    {"id": "demo", "name": "Demo Call Center"}
+  ],
+  "recordings": [
+    {
+      "id": "call_001",
+      "tenant_id": "demo",
+      "file": "recordings/call_001.wav",
+      "language": "tr",
+      "channel": "phone",
+      "recorded_at": "2026-12-01T10:15:00+03:00"
+    }
+  ]
+}
